@@ -241,46 +241,50 @@ def get_featured_teachers(
     category: Optional[str] = None,
 ) -> ApiResponse:
     """Get featured teachers, sorted by rating/verification."""
-    query = (
-        db.query(TeacherProfileModel)
-        .join(UserModel, UserModel.id == TeacherProfileModel.user_id)
-        .filter(UserModel.is_active == True)  # noqa: E712
-    )
-
-    if category:
-        cat = (
-            db.query(CategoryModel)
-            .filter(
-                or_(
-                    CategoryModel.slug == category.lower(),
-                    CategoryModel.name.ilike(f"%{category}%"),
-                )
-            )
-            .first()
-        )
-        if cat:
-            query = query.filter(
-                TeacherProfileModel.user_id.in_(
-                    db.query(SkillListingModel.teacher_id)
-                    .filter(
-                        SkillListingModel.category_id == cat.id,
-                        SkillListingModel.status == "published",
-                    )
-                )
-            )
-
-    profiles = query.limit(limit).all()
-
     cards: List[TeacherCardSchema] = []
     seen_ids = set()
 
-    for p in profiles:
-        try:
-            card = _build_teacher_card(db, p)
-        except Exception:
-            continue
-        seen_ids.add(card.user_id)
-        cards.append(card)
+    try:
+        query = (
+            db.query(TeacherProfileModel)
+            .join(UserModel, UserModel.id == TeacherProfileModel.user_id)
+            .filter(UserModel.is_active == True)  # noqa: E712
+        )
+
+        if category:
+            cat = (
+                db.query(CategoryModel)
+                .filter(
+                    or_(
+                        CategoryModel.slug == category.lower(),
+                        CategoryModel.name.ilike(f"%{category}%"),
+                    )
+                )
+                .first()
+            )
+            if cat:
+                query = query.filter(
+                    TeacherProfileModel.user_id.in_(
+                        db.query(SkillListingModel.teacher_id)
+                        .filter(
+                            SkillListingModel.category_id == cat.id,
+                            SkillListingModel.status == "published",
+                        )
+                    )
+                )
+
+        profiles = query.limit(limit).all()
+
+        for p in profiles:
+            try:
+                card = _build_teacher_card(db, p)
+            except Exception:
+                continue
+            seen_ids.add(card.user_id)
+            cards.append(card)
+    except Exception:
+        cards = []
+        seen_ids = set()
 
     # If database has fewer teachers than limit, fill with curated sample teachers
     if len(cards) < limit:
@@ -320,111 +324,118 @@ def list_teachers(
     page_size: int = 12,
 ) -> ApiResponse:
     """List and filter teachers with sorting and pagination."""
-    # Subquery to calculate minimum published listing price per teacher
-    min_price_subq = (
-        db.query(
-            SkillListingModel.teacher_id,
-            func.min(SkillListingModel.price_amount).label("min_listing_price"),
-        )
-        .filter(SkillListingModel.status == "published")
-        .group_by(SkillListingModel.teacher_id)
-        .subquery()
-    )
+    norm_sort = (sort or "recommended").strip().lower().replace("-", "_")
+    offset = (page - 1) * page_size
+    total_count = 0
+    cards: List[TeacherCardSchema] = []
 
-    effective_price = func.coalesce(min_price_subq.c.min_listing_price, Decimal("500.00"))
-
-    query = (
-        db.query(TeacherProfileModel)
-        .join(UserModel, UserModel.id == TeacherProfileModel.user_id)
-        .outerjoin(min_price_subq, min_price_subq.c.teacher_id == TeacherProfileModel.user_id)
-        .filter(UserModel.is_active == True)  # noqa: E712
-    )
-
-    if q:
-        q_str = f"%{q.strip()}%"
-        query = query.filter(
-            or_(
-                UserModel.name.ilike(q_str),
-                TeacherProfileModel.bio.ilike(q_str),
-                TeacherProfileModel.qualification.ilike(q_str),
+    try:
+        min_price_subq = (
+            db.query(
+                SkillListingModel.teacher_id,
+                func.min(SkillListingModel.price_amount).label("min_listing_price"),
             )
+            .filter(SkillListingModel.status == "published")
+            .group_by(SkillListingModel.teacher_id)
+            .subquery()
         )
 
-    if city:
-        query = query.filter(TeacherProfileModel.city.ilike(f"%{city.strip()}%"))
+        effective_price = func.coalesce(min_price_subq.c.min_listing_price, Decimal("500.00"))
 
-    if mode:
-        if mode in ("online", "offline"):
+        query = (
+            db.query(TeacherProfileModel)
+            .join(UserModel, UserModel.id == TeacherProfileModel.user_id)
+            .outerjoin(min_price_subq, min_price_subq.c.teacher_id == TeacherProfileModel.user_id)
+            .filter(UserModel.is_active == True)  # noqa: E712
+        )
+
+        if q:
+            q_str = f"%{q.strip()}%"
             query = query.filter(
                 or_(
-                    TeacherProfileModel.teaching_mode == mode,
-                    TeacherProfileModel.teaching_mode == "both",
+                    UserModel.name.ilike(q_str),
+                    TeacherProfileModel.bio.ilike(q_str),
+                    TeacherProfileModel.qualification.ilike(q_str),
                 )
             )
 
-    if min_exp is not None:
-        query = query.filter(TeacherProfileModel.experience_years >= min_exp)
+        if city:
+            query = query.filter(TeacherProfileModel.city.ilike(f"%{city.strip()}%"))
 
-    if min_price is not None:
-        query = query.filter(effective_price >= min_price)
-
-    if max_price is not None:
-        query = query.filter(effective_price <= max_price)
-
-    if min_rating is not None and min_rating > 4.9:
-        # Default unreviewed profile rating is 4.9
-        query = query.filter(False)
-
-    target_category_id = category_id
-    if target_category_id is None and category:
-        cat = (
-            db.query(CategoryModel)
-            .filter(
-                or_(
-                    CategoryModel.slug == category.lower(),
-                    CategoryModel.name.ilike(f"%{category}%"),
+        if mode:
+            if mode in ("online", "offline"):
+                query = query.filter(
+                    or_(
+                        TeacherProfileModel.teaching_mode == mode,
+                        TeacherProfileModel.teaching_mode == "both",
+                    )
                 )
-            )
-            .first()
-        )
-        if cat:
-            target_category_id = cat.id
 
-    if target_category_id is not None:
-        query = query.filter(
-            TeacherProfileModel.user_id.in_(
-                db.query(SkillListingModel.teacher_id)
+        if min_exp is not None:
+            query = query.filter(TeacherProfileModel.experience_years >= min_exp)
+
+        if min_price is not None:
+            query = query.filter(effective_price >= min_price)
+
+        if max_price is not None:
+            query = query.filter(effective_price <= max_price)
+
+        if min_rating is not None and min_rating > 4.9:
+            query = query.filter(False)
+
+        target_category_id = category_id
+        if target_category_id is None and category:
+            cat = (
+                db.query(CategoryModel)
                 .filter(
-                    SkillListingModel.category_id == target_category_id,
-                    SkillListingModel.status == "published",
+                    or_(
+                        CategoryModel.slug == category.lower(),
+                        CategoryModel.name.ilike(f"%{category}%"),
+                    )
+                )
+                .first()
+            )
+            if cat:
+                target_category_id = cat.id
+
+        if target_category_id is not None:
+            query = query.filter(
+                TeacherProfileModel.user_id.in_(
+                    db.query(SkillListingModel.teacher_id)
+                    .filter(
+                        SkillListingModel.category_id == target_category_id,
+                        SkillListingModel.status == "published",
+                    )
                 )
             )
-        )
 
-    norm_sort = (sort or "recommended").strip().lower().replace("-", "_")
-    if norm_sort == "price_asc":
-        query = query.order_by(effective_price.asc(), TeacherProfileModel.experience_years.desc())
-    elif norm_sort == "price_desc":
-        query = query.order_by(effective_price.desc(), TeacherProfileModel.experience_years.desc())
-    elif norm_sort == "experience":
-        query = query.order_by(TeacherProfileModel.experience_years.desc(), effective_price.asc())
-    elif norm_sort == "rating":
-        query = query.order_by(TeacherProfileModel.is_verified.desc(), TeacherProfileModel.experience_years.desc())
-    else:  # recommended
-        query = query.order_by(TeacherProfileModel.is_verified.desc(), TeacherProfileModel.experience_years.desc())
+        if norm_sort == "price_asc":
+            query = query.order_by(effective_price.asc(), TeacherProfileModel.experience_years.desc())
+        elif norm_sort == "price_desc":
+            query = query.order_by(effective_price.desc(), TeacherProfileModel.experience_years.desc())
+        elif norm_sort == "experience":
+            query = query.order_by(TeacherProfileModel.experience_years.desc(), effective_price.asc())
+        elif norm_sort == "rating":
+            query = query.order_by(TeacherProfileModel.is_verified.desc(), TeacherProfileModel.experience_years.desc())
+        else:
+            query = query.order_by(
+                TeacherProfileModel.is_verified.desc(),
+                TeacherProfileModel.experience_years.desc(),
+            )
 
-    total_count = query.order_by(None).count()
-    offset = (page - 1) * page_size
-    profiles = query.offset(offset).limit(page_size).all()
+        total_count = query.order_by(None).count()
+        profiles = query.offset(offset).limit(page_size).all()
 
-    cards: List[TeacherCardSchema] = []
-    for p in profiles:
-        try:
-            cards.append(_build_teacher_card(db, p))
-        except Exception:
-            continue
+        for p in profiles:
+            try:
+                cards.append(_build_teacher_card(db, p))
+            except Exception:
+                continue
+    except Exception:
+        total_count = 0
+        cards = []
 
-    # If DB is empty, provide curated sample cards for seamless UX
+    # If DB is empty/unavailable, provide curated sample cards for seamless UX
     if total_count == 0:
         filtered_samples = []
         for s in SAMPLE_FEATURED_TEACHERS:
