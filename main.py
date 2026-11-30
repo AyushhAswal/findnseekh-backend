@@ -1,16 +1,37 @@
+import logging
 from contextlib import asynccontextmanager
+from pathlib import Path
 
-from fastapi import FastAPI, APIRouter
-from fastapi import status
+from alembic import command
+from alembic.config import Config
+from fastapi import APIRouter, FastAPI, status
 
-from src.utils.db import get_session
 from src.category.controllers import seed_categories
 from src.roles.models import RoleModel
+from src.utils.db import get_session
+
+logger = logging.getLogger(__name__)
+ROOT_DIR = Path(__file__).resolve().parent
+
+
+def apply_pending_migrations() -> None:
+    """Apply Alembic migrations so production DB matches ORM (e.g. teacher skills column)."""
+    alembic_ini = ROOT_DIR / "alembic.ini"
+    if not alembic_ini.is_file():
+        logger.warning("alembic.ini not found; skipping migrations")
+        return
+    try:
+        cfg = Config(str(alembic_ini))
+        command.upgrade(cfg, "head")
+        logger.info("Database migrations applied (alembic upgrade head)")
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("Alembic upgrade failed: %s", exc)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Seed initial data on startup."""
+    """Run migrations and seed reference data on startup."""
+    apply_pending_migrations()
     db = get_session()()
     try:
         seed_categories(db)

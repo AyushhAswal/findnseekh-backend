@@ -21,6 +21,17 @@ from src.users.models import UserModel
 from src.utils.auth import require_active_session
 from src.utils.responses import ApiResponse
 
+def _coerce_skills_list(skills: object) -> List[str]:
+    """Normalize teacher profile skills JSON from DB into a string list."""
+    if not skills:
+        return []
+    if isinstance(skills, list):
+        return [str(item) for item in skills if item]
+    if isinstance(skills, str):
+        return [skills]
+    return []
+
+
 SAMPLE_FEATURED_TEACHERS = [
     {
         "id": 101,
@@ -175,8 +186,8 @@ def _build_teacher_card(db: Session, profile: TeacherProfileModel) -> TeacherCar
     )
 
     hourly_rate = Decimal("500.00")
-    specialty = profile.qualification or (profile.skills[0] if profile.skills else "Teacher")
-    skills_list = list(profile.skills) if profile.skills else []
+    skills_list = _coerce_skills_list(profile.skills)
+    specialty = profile.qualification or (skills_list[0] if skills_list else "Teacher")
     category_name = "Music"
     category_slug = "music"
 
@@ -264,7 +275,10 @@ def get_featured_teachers(
     seen_ids = set()
 
     for p in profiles:
-        card = _build_teacher_card(db, p)
+        try:
+            card = _build_teacher_card(db, p)
+        except Exception:
+            continue
         seen_ids.add(card.user_id)
         cards.append(card)
 
@@ -399,11 +413,16 @@ def list_teachers(
     else:  # recommended
         query = query.order_by(TeacherProfileModel.is_verified.desc(), TeacherProfileModel.experience_years.desc())
 
-    total_count = query.count()
+    total_count = query.order_by(None).count()
     offset = (page - 1) * page_size
     profiles = query.offset(offset).limit(page_size).all()
 
-    cards = [_build_teacher_card(db, p) for p in profiles]
+    cards: List[TeacherCardSchema] = []
+    for p in profiles:
+        try:
+            cards.append(_build_teacher_card(db, p))
+        except Exception:
+            continue
 
     # If DB is empty, provide curated sample cards for seamless UX
     if total_count == 0:
