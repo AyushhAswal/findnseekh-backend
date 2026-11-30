@@ -502,11 +502,15 @@ def list_teachers(
 
 def get_teacher_detail(db: Session, user_id: int) -> ApiResponse:
     """Get full public teacher details including credentials, reviews, FAQs and listings."""
-    profile = (
-        db.query(TeacherProfileModel)
-        .filter(TeacherProfileModel.user_id == user_id)
-        .first()
-    )
+    profile = None
+    try:
+        profile = (
+            db.query(TeacherProfileModel)
+            .filter(TeacherProfileModel.user_id == user_id)
+            .first()
+        )
+    except Exception:
+        profile = None
 
     if profile is None:
         # Check sample teachers
