@@ -1,3 +1,4 @@
+import logging
 from decimal import Decimal
 from typing import Optional
 from fastapi import APIRouter, Depends, Query, status
@@ -11,6 +12,7 @@ from src.utils.db import get_db
 
 security = HTTPBearer(auto_error=False)
 teachers_routes = APIRouter(prefix="/teachers", tags=["Teachers"])
+logger = logging.getLogger(__name__)
 
 
 @teachers_routes.get("/featured", status_code=status.HTTP_200_OK)
@@ -20,7 +22,13 @@ def get_featured_teachers(
     db: Session = Depends(get_db),
 ):
     """Get featured teachers for home page and category highlights."""
-    return controllers.get_featured_teachers(db, limit, category)
+    try:
+        return controllers.get_featured_teachers(db, limit, category)
+    except Exception:
+        logger.exception("Featured teachers failed; serving curated samples")
+        return controllers.get_featured_teachers(
+            controllers.forced_sample_session(), limit, category
+        )
 
 
 @teachers_routes.get("", status_code=status.HTTP_200_OK)
@@ -40,21 +48,39 @@ def list_teachers(
     db: Session = Depends(get_db),
 ):
     """List teachers with filtering, search, sorting and pagination."""
-    return controllers.list_teachers(
-        db=db,
-        q=q,
-        category=category,
-        category_id=category_id,
-        city=city,
-        mode=mode,
-        min_exp=min_exp,
-        min_price=min_price,
-        max_price=max_price,
-        min_rating=min_rating,
-        sort=sort,
-        page=page,
-        page_size=page_size,
-    )
+    try:
+        return controllers.list_teachers(
+            db=db,
+            q=q,
+            category=category,
+            category_id=category_id,
+            city=city,
+            mode=mode,
+            min_exp=min_exp,
+            min_price=min_price,
+            max_price=max_price,
+            min_rating=min_rating,
+            sort=sort,
+            page=page,
+            page_size=page_size,
+        )
+    except Exception:
+        logger.exception("Teacher listing failed; serving curated samples")
+        return controllers.list_teachers(
+            db=controllers.forced_sample_session(),
+            q=q,
+            category=category,
+            category_id=category_id,
+            city=city,
+            mode=mode,
+            min_exp=min_exp,
+            min_price=min_price,
+            max_price=max_price,
+            min_rating=min_rating,
+            sort=sort,
+            page=page,
+            page_size=page_size,
+        )
 
 
 @teachers_routes.get("/{user_id}", status_code=status.HTTP_200_OK)

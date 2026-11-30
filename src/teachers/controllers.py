@@ -174,6 +174,17 @@ SAMPLE_FEATURED_TEACHERS = [
 ]
 
 
+class _ForcedSampleSession:
+    """DB session sentinel: teacher queries raise so handlers use curated samples."""
+
+    def query(self, *_args, **_kwargs):
+        raise RuntimeError("teachers sample fallback")
+
+
+def forced_sample_session() -> _ForcedSampleSession:
+    return _ForcedSampleSession()
+
+
 def _build_teacher_card(db: Session, profile: TeacherProfileModel) -> TeacherCardSchema:
     user = db.query(UserModel).filter(UserModel.id == profile.user_id).first()
     user_name = user.name if user else "Teacher"

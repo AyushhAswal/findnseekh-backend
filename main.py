@@ -76,9 +76,12 @@ def home():
     return {"message": "Welcome to FindNSeekh API", "status": "running"}
 
 
+API_BUILD_ID = "2026-11-30-teachers-fallback-v3"
+
+
 @api_v1_router.get("/health", status_code=status.HTTP_200_OK)
 def health_check():
-    return {"status": "healthy"}
+    return {"status": "healthy", "build": API_BUILD_ID}
 
 
 # Register feature routers here

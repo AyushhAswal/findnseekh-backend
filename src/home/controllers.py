@@ -5,7 +5,7 @@ from src.category.controllers import list_categories
 from src.home.dtos import HomeOverviewSchema
 from src.locations.controllers import get_location_suggestions
 from src.skills.controllers import get_popular_skills
-from src.teachers.controllers import get_featured_teachers
+from src.teachers.controllers import forced_sample_session, get_featured_teachers
 from src.utils.responses import ApiResponse
 
 
@@ -14,7 +14,10 @@ def get_home_overview(db: Session) -> ApiResponse:
     categories_res = list_categories(db)
     popular_skills_res = get_popular_skills(db, limit=8)
     locations_res = get_location_suggestions(db, limit=8)
-    featured_teachers_res = get_featured_teachers(db, limit=6)
+    try:
+        featured_teachers_res = get_featured_teachers(db, limit=6)
+    except Exception:
+        featured_teachers_res = get_featured_teachers(forced_sample_session(), limit=6)
 
     data = HomeOverviewSchema(
         categories=categories_res.data,
