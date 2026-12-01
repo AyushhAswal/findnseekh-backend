@@ -49,6 +49,9 @@ class TestTeacherProfile:
                 "experience_years": 5,
                 "city": "Bangalore",
                 "teaching_mode": "online",
+                "latitude": 12.9716,
+                "longitude": 77.5946,
+                "google_map_link": "https://maps.google.com/?q=12.9716,77.5946",
             },
             headers={"Authorization": f"Bearer {token}"},
         )
@@ -61,6 +64,9 @@ class TestTeacherProfile:
         assert data["experience_years"] == 5
         assert data["city"] == "Bangalore"
         assert data["teaching_mode"] == "online"
+        assert float(data["latitude"]) == pytest.approx(12.9716, rel=1e-4)
+        assert float(data["longitude"]) == pytest.approx(77.5946, rel=1e-4)
+        assert "maps.google.com" in data["google_map_link"]
 
         # Verify GET /profile/teacher/me also returns the synced phone
         get_resp = client.get(
@@ -96,6 +102,16 @@ class TestTeacherProfile:
     def test_get_public_profile_not_found(self, client: TestClient):
         resp = client.get("/api/v1/profile/teacher/9999")
         assert resp.status_code == status.HTTP_404_NOT_FOUND
+
+    def test_invalid_coordinates_pair(self, client: TestClient):
+        token = self._register_and_login(client, "tp4b@example.com")
+        self._become_teacher(client, token)
+        resp = client.put(
+            "/api/v1/profile/teacher/me",
+            json={"latitude": 28.61, "longitude": None},
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert resp.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
 
     def test_invalid_teaching_mode(self, client: TestClient):
         token = self._register_and_login(client, "tp4@example.com")

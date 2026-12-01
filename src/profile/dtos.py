@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Optional
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 class TeacherProfileCreateSchema(BaseModel):
@@ -15,6 +15,9 @@ class TeacherProfileCreateSchema(BaseModel):
     state: Optional[str] = Field(default=None, max_length=100)
     teaching_mode: str = Field(default="both")
     phone: Optional[str] = Field(default=None, max_length=20)
+    latitude: Optional[float] = Field(default=None, ge=-90, le=90)
+    longitude: Optional[float] = Field(default=None, ge=-180, le=180)
+    google_map_link: Optional[str] = Field(default=None, max_length=500)
 
     @field_validator("teaching_mode")
     @classmethod
@@ -23,6 +26,24 @@ class TeacherProfileCreateSchema(BaseModel):
         if v not in allowed:
             raise ValueError(f"teaching_mode must be one of {allowed}")
         return v
+
+    @field_validator("google_map_link")
+    @classmethod
+    def _validate_google_map_link(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        stripped = v.strip()
+        if not stripped:
+            return None
+        if not stripped.startswith(("http://", "https://")):
+            raise ValueError("google_map_link must be a valid http or https URL")
+        return stripped
+
+    @model_validator(mode="after")
+    def _latitude_longitude_pair(self) -> "TeacherProfileCreateSchema":
+        if (self.latitude is None) ^ (self.longitude is None):
+            raise ValueError("latitude and longitude must be provided together")
+        return self
 
 
 class TeacherProfileUpdateSchema(BaseModel):
@@ -36,6 +57,9 @@ class TeacherProfileUpdateSchema(BaseModel):
     state: Optional[str] = Field(default=None, max_length=100)
     teaching_mode: Optional[str] = Field(default=None)
     phone: Optional[str] = Field(default=None, max_length=20)
+    latitude: Optional[float] = Field(default=None, ge=-90, le=90)
+    longitude: Optional[float] = Field(default=None, ge=-180, le=180)
+    google_map_link: Optional[str] = Field(default=None, max_length=500)
 
     @field_validator("teaching_mode")
     @classmethod
@@ -46,6 +70,24 @@ class TeacherProfileUpdateSchema(BaseModel):
         if v not in allowed:
             raise ValueError(f"teaching_mode must be one of {allowed}")
         return v
+
+    @field_validator("google_map_link")
+    @classmethod
+    def _validate_google_map_link(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        stripped = v.strip()
+        if not stripped:
+            return None
+        if not stripped.startswith(("http://", "https://")):
+            raise ValueError("google_map_link must be a valid http or https URL")
+        return stripped
+
+    @model_validator(mode="after")
+    def _latitude_longitude_pair(self) -> "TeacherProfileUpdateSchema":
+        if (self.latitude is None) ^ (self.longitude is None):
+            raise ValueError("latitude and longitude must be provided together")
+        return self
 
 
 class TeacherProfileReadSchema(BaseModel):
@@ -60,6 +102,9 @@ class TeacherProfileReadSchema(BaseModel):
     experience_years: int
     city: Optional[str] = None
     state: Optional[str] = None
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
+    google_map_link: Optional[str] = None
     teaching_mode: str
     is_verified: bool
     created_at: datetime

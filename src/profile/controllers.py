@@ -78,6 +78,9 @@ def create_teacher_profile(db: Session, token: str, body: TeacherProfileCreateSc
         experience_years=body.experience_years,
         city=body.city,
         state=body.state,
+        latitude=body.latitude,
+        longitude=body.longitude,
+        google_map_link=body.google_map_link,
         teaching_mode=body.teaching_mode,
     )
     db.add(profile)
@@ -170,8 +173,7 @@ def update_my_teacher_profile(db: Session, token: str, body: TeacherProfileUpdat
         user.phone = phone_val
 
     for key, value in update_data.items():
-        if value is not None:
-            setattr(profile, key, value)
+        setattr(profile, key, value)
 
     db.commit()
     db.refresh(profile)
