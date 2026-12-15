@@ -33,36 +33,59 @@ def get_location_suggestions(
     """Get autocomplete suggestions for cities and states where teachers teach."""
     q_str = query.strip().lower() if query else ""
 
-    # Gather distinct cities from TeacherProfileModel and SkillListingModel
-    teacher_cities = (
-        db.query(TeacherProfileModel.city, TeacherProfileModel.state)
+    # Gather cities from teacher profiles and published listings, counting
+    # distinct teachers per city (case-insensitive, whitespace-trimmed).
+    profile_rows = (
+        db.query(TeacherProfileModel.user_id, TeacherProfileModel.city, TeacherProfileModel.state)
         .filter(TeacherProfileModel.city.isnot(None))
-        .distinct()
         .all()
     )
+    listing_rows = (
+        db.query(SkillListingModel.teacher_id, SkillListingModel.city)
+        .filter(
+            SkillListingModel.city.isnot(None),
+            SkillListingModel.status == "published",
+        )
+        .all()
+    )
+
+    city_info: dict[str, dict] = {}
+    for teacher_id, city, state in profile_rows:
+        c_clean = (city or "").strip()
+        if not c_clean:
+            continue
+        entry = city_info.setdefault(
+            c_clean.lower(), {"city": c_clean, "state": None, "teachers": set()}
+        )
+        if not entry["state"] and state and state.strip():
+            entry["state"] = state.strip()
+        entry["teachers"].add(teacher_id)
+    for teacher_id, city in listing_rows:
+        c_clean = (city or "").strip()
+        if not c_clean:
+            continue
+        entry = city_info.setdefault(
+            c_clean.lower(), {"city": c_clean, "state": None, "teachers": set()}
+        )
+        entry["teachers"].add(teacher_id)
 
     results = []
     seen = set()
 
-    for city, state in teacher_cities:
-        if not city:
-            continue
-        c_clean = city.strip()
-        s_clean = state.strip() if state else None
-        display = f"{c_clean}, {s_clean}" if s_clean else c_clean
+    for key, entry in sorted(city_info.items(), key=lambda kv: -len(kv[1]["teachers"])):
+        c_clean = entry["city"]
+        s_clean = entry["state"]
         if q_str and (q_str not in c_clean.lower() and (not s_clean or q_str not in s_clean.lower())):
             continue
-        key = c_clean.lower()
-        if key not in seen:
-            seen.add(key)
-            results.append(
-                LocationSuggestionSchema(
-                    city=c_clean,
-                    state=s_clean,
-                    display=display,
-                    teacher_count=1,
-                ).model_dump(mode="json")
-            )
+        seen.add(key)
+        results.append(
+            LocationSuggestionSchema(
+                city=c_clean,
+                state=s_clean,
+                display=f"{c_clean}, {s_clean}" if s_clean else c_clean,
+                teacher_count=len(entry["teachers"]),
+            ).model_dump(mode="json")
+        )
 
     # Supplement with major locations
     for loc in MAJOR_INDIAN_LOCATIONS:

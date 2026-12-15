@@ -342,6 +342,7 @@ def search_skill_listings(
 
     q = db.query(SkillListingModel).filter(SkillListingModel.status == "published")
 
+    query = query.strip() if query else ""
     if query:
         search_term = f"%{query}%"
         q = q.filter(
@@ -354,11 +355,16 @@ def search_skill_listings(
     if category_id:
         q = q.filter(SkillListingModel.category_id == category_id)
 
+    city = city.strip() if city else ""
     if city:
         q = q.filter(SkillListingModel.city.ilike(f"%{city}%"))
 
-    if mode:
-        q = q.filter(SkillListingModel.teaching_mode == mode)
+    mode = mode.strip().lower() if mode else ""
+    if mode in ("online", "offline"):
+        # A class taught in "both" modes serves online and offline searches.
+        q = q.filter(SkillListingModel.teaching_mode.in_((mode, "both")))
+    elif mode == "both":
+        q = q.filter(SkillListingModel.teaching_mode == "both")
 
     if level:
         q = q.filter(SkillListingModel.level == level)

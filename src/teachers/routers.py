@@ -1,7 +1,7 @@
 import logging
 from decimal import Decimal
 from typing import Optional
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.security import HTTPBearer
 from fastapi.security.http import HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session
@@ -45,9 +45,22 @@ def list_teachers(
     sort: Optional[str] = Query("recommended"),
     page: int = Query(1, ge=1),
     page_size: int = Query(12, ge=1, le=50),
+    lat: Optional[float] = Query(None, ge=-90, le=90, description="Student latitude for a near-me search"),
+    lng: Optional[float] = Query(None, ge=-180, le=180, description="Student longitude for a near-me search"),
+    radius_km: float = Query(
+        controllers.DEFAULT_RADIUS_KM, gt=0, le=100, description="Search radius in km (with lat/lng)"
+    ),
     db: Session = Depends(get_db),
 ):
-    """List teachers with filtering, search, sorting and pagination."""
+    """List teachers with filtering, search, sorting and pagination.
+
+    Pass lat and lng together to only get teachers within radius_km, nearest first.
+    """
+    if (lat is None) != (lng is None):
+        raise HTTPException(
+            status_code=422,  # works across Starlette versions
+            detail="lat and lng must be provided together",
+        )
     try:
         return controllers.list_teachers(
             db=db,
@@ -63,6 +76,9 @@ def list_teachers(
             sort=sort,
             page=page,
             page_size=page_size,
+            lat=lat,
+            lng=lng,
+            radius_km=radius_km,
         )
     except Exception:
         logger.exception("Teacher listing failed; serving curated samples")
@@ -80,6 +96,9 @@ def list_teachers(
             sort=sort,
             page=page,
             page_size=page_size,
+            lat=lat,
+            lng=lng,
+            radius_km=radius_km,
         )
 
 

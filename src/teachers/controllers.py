@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from decimal import Decimal
 from typing import List, Optional
-from sqlalchemy import func, or_, and_
+from sqlalchemy import String, and_, cast, func, or_
 from sqlalchemy.orm import Session
 from fastapi import HTTPException, status
 
@@ -19,6 +19,9 @@ from src.teachers.dtos import (
 )
 from src.users.models import UserModel
 from src.utils.auth import require_active_session
+from src.utils.geo import bounding_box, haversine_km
+
+DEFAULT_RADIUS_KM = 10.0
 from src.utils.responses import ApiResponse
 
 def _coerce_skills_list(skills: object) -> List[str]:
@@ -274,15 +277,20 @@ def get_featured_teachers(
                 .first()
             )
             if cat:
-                query = query.filter(
-                    TeacherProfileModel.user_id.in_(
-                        db.query(SkillListingModel.teacher_id)
-                        .filter(
-                            SkillListingModel.category_id == cat.id,
-                            SkillListingModel.status == "published",
-                        )
+                listing_filter = SkillListingModel.category_id == cat.id
+            else:
+                # Unknown category name: match class titles rather than
+                # dropping the filter and featuring unrelated teachers.
+                listing_filter = SkillListingModel.title.ilike(f"%{category.strip()}%")
+            query = query.filter(
+                TeacherProfileModel.user_id.in_(
+                    db.query(SkillListingModel.teacher_id)
+                    .filter(
+                        listing_filter,
+                        SkillListingModel.status == "published",
                     )
                 )
+            )
 
         profiles = query.limit(limit).all()
 
@@ -333,14 +341,35 @@ def list_teachers(
     sort: Optional[str] = "recommended",
     page: int = 1,
     page_size: int = 12,
+    lat: Optional[float] = None,
+    lng: Optional[float] = None,
+    radius_km: float = DEFAULT_RADIUS_KM,
 ) -> ApiResponse:
-    """List and filter teachers with sorting and pagination."""
+    """List and filter teachers with sorting and pagination.
+
+    When lat/lng are given, only teachers whose saved coordinates lie within
+    radius_km are returned, each with distance_km. Results are ordered nearest
+    first unless an explicit price/experience/rating sort is requested.
+    """
     norm_sort = (sort or "recommended").strip().lower().replace("-", "_")
+    near = lat is not None and lng is not None
     offset = (page - 1) * page_size
     total_count = 0
     cards: List[TeacherCardSchema] = []
+    # Samples are only for an empty or unreachable database. When real teachers
+    # exist, a search with no matches must return no results, not fake teachers.
+    use_samples = True
 
     try:
+        has_real_teachers = (
+            db.query(TeacherProfileModel.id)
+            .join(UserModel, UserModel.id == TeacherProfileModel.user_id)
+            .filter(UserModel.is_active == True)  # noqa: E712
+            .first()
+            is not None
+        )
+        use_samples = not has_real_teachers
+
         min_price_subq = (
             db.query(
                 SkillListingModel.teacher_id,
@@ -360,18 +389,42 @@ def list_teachers(
             .filter(UserModel.is_active == True)  # noqa: E712
         )
 
-        if q:
-            q_str = f"%{q.strip()}%"
+        q_clean = q.strip() if q else ""
+        if q_clean:
+            q_str = f"%{q_clean}%"
+            # A teacher matches on their own profile text, their skills list,
+            # or the title/description of any of their published classes.
+            listing_match_subq = db.query(SkillListingModel.teacher_id).filter(
+                SkillListingModel.status == "published",
+                or_(
+                    SkillListingModel.title.ilike(q_str),
+                    SkillListingModel.description.ilike(q_str),
+                ),
+            )
             query = query.filter(
                 or_(
                     UserModel.name.ilike(q_str),
                     TeacherProfileModel.bio.ilike(q_str),
                     TeacherProfileModel.qualification.ilike(q_str),
+                    cast(TeacherProfileModel.skills, String).ilike(q_str),
+                    TeacherProfileModel.user_id.in_(listing_match_subq),
                 )
             )
 
-        if city:
-            query = query.filter(TeacherProfileModel.city.ilike(f"%{city.strip()}%"))
+        city_clean = city.strip() if city else ""
+        if city_clean:
+            city_str = f"%{city_clean}%"
+            # Teachers may set the city on their profile or only on a class.
+            listing_city_subq = db.query(SkillListingModel.teacher_id).filter(
+                SkillListingModel.status == "published",
+                SkillListingModel.city.ilike(city_str),
+            )
+            query = query.filter(
+                or_(
+                    TeacherProfileModel.city.ilike(city_str),
+                    TeacherProfileModel.user_id.in_(listing_city_subq),
+                )
+            )
 
         if mode:
             if mode in ("online", "offline"):
@@ -408,6 +461,18 @@ def list_teachers(
             )
             if cat:
                 target_category_id = cat.id
+            else:
+                # Unknown category name: match it against class titles instead of
+                # silently dropping the filter and returning every teacher.
+                cat_str = f"%{category.strip()}%"
+                query = query.filter(
+                    TeacherProfileModel.user_id.in_(
+                        db.query(SkillListingModel.teacher_id).filter(
+                            SkillListingModel.status == "published",
+                            SkillListingModel.title.ilike(cat_str),
+                        )
+                    )
+                )
 
         if target_category_id is not None:
             query = query.filter(
@@ -434,20 +499,48 @@ def list_teachers(
                 TeacherProfileModel.experience_years.desc(),
             )
 
-        total_count = query.order_by(None).count()
-        profiles = query.offset(offset).limit(page_size).all()
+        if near:
+            # Cheap box pre-filter in SQL, exact great-circle check in Python.
+            min_lat, max_lat, min_lng, max_lng = bounding_box(lat, lng, radius_km)
+            query = query.filter(
+                TeacherProfileModel.latitude.isnot(None),
+                TeacherProfileModel.longitude.isnot(None),
+                TeacherProfileModel.latitude.between(min_lat, max_lat),
+                TeacherProfileModel.longitude.between(min_lng, max_lng),
+            )
+            nearby: list[tuple[TeacherProfileModel, float]] = []
+            for p in query.all():
+                distance = haversine_km(lat, lng, float(p.latitude), float(p.longitude))
+                if distance <= radius_km:
+                    nearby.append((p, distance))
+            if norm_sort not in ("price_asc", "price_desc", "experience", "rating"):
+                nearby.sort(key=lambda item: item[1])  # stable: SQL order breaks ties
 
-        for p in profiles:
-            try:
-                cards.append(_build_teacher_card(db, p))
-            except Exception:
-                continue
+            total_count = len(nearby)
+            for p, distance in nearby[offset : offset + page_size]:
+                try:
+                    card = _build_teacher_card(db, p)
+                except Exception:
+                    continue
+                card.distance_km = round(distance, 2)
+                cards.append(card)
+        else:
+            total_count = query.order_by(None).count()
+            profiles = query.offset(offset).limit(page_size).all()
+
+            for p in profiles:
+                try:
+                    cards.append(_build_teacher_card(db, p))
+                except Exception:
+                    continue
     except Exception:
         total_count = 0
         cards = []
+        use_samples = True
 
-    # If DB is empty/unavailable, provide curated sample cards for seamless UX
-    if total_count == 0:
+    # If DB is empty/unavailable, provide curated sample cards for seamless UX.
+    # Samples have no coordinates, so they never answer a "near me" search.
+    if use_samples and not near:
         filtered_samples = []
         for s in SAMPLE_FEATURED_TEACHERS:
             if q:

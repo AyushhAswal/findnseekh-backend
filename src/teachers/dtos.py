@@ -27,6 +27,7 @@ class TeacherCardSchema(BaseModel):
     is_verified: bool = False
     is_new: bool = False
     bio: Optional[str] = None
+    distance_km: Optional[float] = None
 
 
 class TeacherPaginationSchema(BaseModel):
