@@ -18,6 +18,7 @@ from src.teachers.dtos import (
     TeacherPaginationSchema,
 )
 from src.users.models import UserModel
+from src.requests.controllers import ensure_no_open_request
 from src.utils.auth import require_active_session
 from src.utils.geo import bounding_box, haversine_km
 
@@ -610,7 +611,11 @@ def get_teacher_detail(db: Session, user_id: int) -> ApiResponse:
     try:
         profile = (
             db.query(TeacherProfileModel)
-            .filter(TeacherProfileModel.user_id == user_id)
+            .join(UserModel, UserModel.id == TeacherProfileModel.user_id)
+            .filter(
+                TeacherProfileModel.user_id == user_id,
+                UserModel.is_active == True,  # noqa: E712
+            )
             .first()
         )
     except Exception:
@@ -781,10 +786,14 @@ def send_teacher_enquiry(
                 detail="You cannot send an enquiry to yourself",
             )
 
-    # Check if teacher exists in DB
+    # Check if teacher exists in DB (and is still active)
     profile = (
         db.query(TeacherProfileModel)
-        .filter(TeacherProfileModel.user_id == user_id)
+        .join(UserModel, UserModel.id == TeacherProfileModel.user_id)
+        .filter(
+            TeacherProfileModel.user_id == user_id,
+            UserModel.is_active == True,  # noqa: E712
+        )
         .first()
     )
 
@@ -816,7 +825,8 @@ def send_teacher_enquiry(
         )
 
     # Teacher exists in DB: ensure student user exists
-    if student_id is None:
+    is_guest = student_id is None
+    if is_guest:
         guest_email = "guest.student@findnseekh.local"
         guest_user = db.query(UserModel).filter(UserModel.email == guest_email).first()
         if guest_user is None:
@@ -835,29 +845,30 @@ def send_teacher_enquiry(
             db.refresh(guest_user)
         student_id = guest_user.id
 
-    # Find teacher's published listing
-    listing = (
-        db.query(SkillListingModel)
-        .filter(SkillListingModel.teacher_id == user_id, SkillListingModel.status == "published")
-        .first()
+    # Attach the enquiry to the class the student picked, or the teacher's
+    # newest published class. Never create or publish a class on the teacher's
+    # behalf.
+    listing_query = db.query(SkillListingModel).filter(
+        SkillListingModel.teacher_id == user_id,
+        SkillListingModel.status == "published",
     )
-    if listing is None:
-        default_cat = db.query(CategoryModel).first()
-        cat_id = default_cat.id if default_cat else 1
-        listing = SkillListingModel(
-            teacher_id=user_id,
-            category_id=cat_id,
-            title=profile.qualification or "1-on-1 Mentorship Session",
-            description=profile.bio or "Personalized 1-on-1 coaching session.",
-            level="all-levels",
-            price_amount=Decimal("500.00"),
-            currency="INR",
-            price_unit="session",
-            teaching_mode=body.teaching_mode or profile.teaching_mode or "both",
-            status="published",
-        )
-        db.add(listing)
-        db.flush()
+    if body.skill_listing_id is not None:
+        listing = listing_query.filter(SkillListingModel.id == body.skill_listing_id).first()
+        if listing is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="This class is not available from this teacher",
+            )
+    else:
+        listing = listing_query.order_by(SkillListingModel.created_at.desc()).first()
+        if listing is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="This teacher has no published classes yet",
+            )
+
+    if not is_guest:
+        ensure_no_open_request(db, student_id, listing.id)
 
     enquiry_msg = body.message or "I am interested in starting lessons."
     if body.preferred_date:

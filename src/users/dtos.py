@@ -1,7 +1,11 @@
 from datetime import datetime
 from typing import Optional
 
+import re
+
 from pydantic import BaseModel, Field, field_validator
+
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
 class UserRegisterSchema(BaseModel):
@@ -25,6 +29,8 @@ class UserRegisterSchema(BaseModel):
         s = v.strip().lower()
         if not s:
             raise ValueError("Email cannot be blank")
+        if not _EMAIL_RE.match(s):
+            raise ValueError("Enter a valid email address")
         return s
 
 

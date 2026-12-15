@@ -1,6 +1,6 @@
 from decimal import Decimal
 from typing import List, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class TeacherCardSchema(BaseModel):
@@ -86,9 +86,26 @@ class TeacherEnquiryCreateSchema(BaseModel):
     """Request schema for student sending enquiry to a teacher."""
 
     teaching_mode: Optional[str] = Field(default="online")
-    preferred_date: Optional[str] = Field(default=None)
+    preferred_date: Optional[str] = Field(default=None, max_length=50)
     message: Optional[str] = Field(default=None, max_length=1000)
     skill_listing_id: Optional[int] = Field(default=None)
+
+    @field_validator("teaching_mode")
+    @classmethod
+    def _validate_teaching_mode(cls, v: Optional[str]) -> str:
+        if v is None or not v.strip():
+            return "online"
+        v = v.strip().lower()
+        if v not in {"online", "offline", "both"}:
+            raise ValueError("teaching_mode must be one of online, offline, both")
+        return v
+
+    @field_validator("message", "preferred_date")
+    @classmethod
+    def _strip_optional(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        return v.strip() or None
 
 
 class TeacherEnquiryResponseSchema(BaseModel):

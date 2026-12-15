@@ -15,6 +15,7 @@ from src.skills.dtos import (
 from src.utils.db import get_db
 
 security = HTTPBearer()
+optional_security = HTTPBearer(auto_error=False)
 skills_routes = APIRouter(prefix="/skills", tags=["Skill Listing"])
 
 
@@ -102,9 +103,14 @@ def get_category_skills(category_id: int, db: Session = Depends(get_db)):
 
 
 @skills_routes.get("/{skill_id}", status_code=status.HTTP_200_OK)
-def get_skill(skill_id: int, db: Session = Depends(get_db)):
-    """Get a single skill listing."""
-    return controllers.get_skill_listing(db, skill_id)
+def get_skill(
+    skill_id: int,
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(optional_security),
+    db: Session = Depends(get_db),
+):
+    """Get a single skill listing (unpublished ones only for their owner)."""
+    token = credentials.credentials if credentials else None
+    return controllers.get_skill_listing(db, skill_id, token)
 
 
 @skills_routes.put("/{skill_id}", status_code=status.HTTP_200_OK)

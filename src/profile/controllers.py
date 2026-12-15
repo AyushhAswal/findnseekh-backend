@@ -16,6 +16,10 @@ from src.utils.auth import require_active_session
 from src.utils.responses import ApiResponse
 
 
+# Columns that are NOT NULL in teacher_profile_table.
+_TEACHER_REQUIRED_FIELDS = {"experience_years", "teaching_mode"}
+
+
 def _check_teacher_role(db: Session, user_id: int) -> None:
     """Verify the user has the teacher role."""
     teacher_role = db.query(RoleModel).filter(RoleModel.name == "teacher").first()
@@ -173,6 +177,10 @@ def update_my_teacher_profile(db: Session, token: str, body: TeacherProfileUpdat
         user.phone = phone_val
 
     for key, value in update_data.items():
+        if value is None and key in _TEACHER_REQUIRED_FIELDS:
+            continue  # null means "leave unchanged" for columns that cannot be empty
+        if key == "skills" and value is None:
+            value = []
         setattr(profile, key, value)
 
     db.commit()
@@ -203,7 +211,7 @@ def get_teacher_public_profile(db: Session, user_id: int) -> ApiResponse:
         )
 
     user = db.query(UserModel).filter(UserModel.id == user_id).first()
-    if user is None:
+    if user is None or not user.is_active:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="User not found",

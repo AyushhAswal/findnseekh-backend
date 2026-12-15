@@ -18,9 +18,14 @@ class ETagMiddleware:
         self,
         app: ASGIApp,
         cache_control: str = "public, max-age=60, must-revalidate",
+        private_cache_control: str = "private, no-cache",
     ) -> None:
         self.app = app
         self.cache_control = cache_control
+        # Responses to authenticated requests carry personal data: never let a
+        # shared cache store them, and make the browser revalidate (ETag) every
+        # time so an update is visible immediately.
+        self.private_cache_control = private_cache_control
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http" or scope["method"] not in ("GET", "HEAD"):
@@ -29,6 +34,9 @@ class ETagMiddleware:
 
         headers = dict(scope.get("headers", []))
         if_none_match = headers.get(b"if-none-match", b"").decode("latin-1").strip()
+        cache_control = (
+            self.private_cache_control if headers.get(b"authorization") else self.cache_control
+        )
 
         response_status = 200
         response_headers = []
@@ -55,10 +63,12 @@ class ETagMiddleware:
                             etag_val = computed_etag
                             response_headers.append((b"etag", etag_val.encode("latin-1")))
 
-                        if b"cache-control" not in header_dict and self.cache_control:
+                        if b"cache-control" not in header_dict and cache_control:
                             response_headers.append(
-                                (b"cache-control", self.cache_control.encode("latin-1"))
+                                (b"cache-control", cache_control.encode("latin-1"))
                             )
+                        if headers.get(b"authorization") and b"vary" not in header_dict:
+                            response_headers.append((b"vary", b"Authorization"))
 
                         # Check If-None-Match header
                         if if_none_match:

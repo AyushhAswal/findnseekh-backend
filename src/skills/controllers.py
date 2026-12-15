@@ -23,6 +23,18 @@ from src.utils.auth import require_active_session
 from src.utils.responses import ApiResponse
 
 
+def _published_listings(db: Session):
+    """Published listings whose teacher account is still active: what the public may see."""
+    return (
+        db.query(SkillListingModel)
+        .join(UserModel, UserModel.id == SkillListingModel.teacher_id)
+        .filter(
+            SkillListingModel.status == "published",
+            UserModel.is_active == True,  # noqa: E712
+        )
+    )
+
+
 def _check_teacher_role(db: Session, user_id: int) -> None:
     """Verify the user has the teacher role."""
     teacher_role = db.query(RoleModel).filter(RoleModel.name == "teacher").first()
@@ -102,8 +114,7 @@ def list_skill_listings(
     offset = (page - 1) * page_size
 
     listings = (
-        db.query(SkillListingModel)
-        .filter(SkillListingModel.status == "published")
+        _published_listings(db)
         .order_by(SkillListingModel.created_at.desc())
         .offset(offset)
         .limit(page_size)
@@ -139,9 +150,23 @@ def list_skill_listings(
     )
 
 
-def get_skill_listing(db: Session, skill_id: int) -> ApiResponse:
-    """Get a single skill listing with safe teacher summary."""
+def get_skill_listing(db: Session, skill_id: int, token: Optional[str] = None) -> ApiResponse:
+    """Get a single skill listing with safe teacher summary.
+
+    Anyone can see a published listing of an active teacher; drafts, paused and
+    archived listings are visible only to their owner.
+    """
     listing = db.query(SkillListingModel).filter(SkillListingModel.id == skill_id).first()
+    viewer_id = None
+    if token:
+        try:
+            viewer_id = require_active_session(token, db).get("_id")
+        except HTTPException:
+            viewer_id = None  # a bad token just means "not the owner"
+    if listing is not None and viewer_id != listing.teacher_id:
+        owner = db.query(UserModel).filter(UserModel.id == listing.teacher_id).first()
+        if listing.status != "published" or owner is None or not owner.is_active:
+            listing = None
     if listing is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -340,7 +365,7 @@ def search_skill_listings(
     page_size = min(page_size, 50)
     offset = (page - 1) * page_size
 
-    q = db.query(SkillListingModel).filter(SkillListingModel.status == "published")
+    q = _published_listings(db)
 
     query = query.strip() if query else ""
     if query:
@@ -409,15 +434,15 @@ def search_skill_listings(
 def get_teacher_skills(db: Session, user_id: int) -> ApiResponse:
     """List a teacher's published skills."""
     teacher = db.query(UserModel).filter(UserModel.id == user_id).first()
-    if teacher is None:
+    if teacher is None or not teacher.is_active:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Teacher not found",
         )
 
     listings = (
-        db.query(SkillListingModel)
-        .filter(SkillListingModel.teacher_id == user_id, SkillListingModel.status == "published")
+        _published_listings(db)
+        .filter(SkillListingModel.teacher_id == user_id)
         .order_by(SkillListingModel.created_at.desc())
         .all()
     )
@@ -464,8 +489,8 @@ def get_category_skills(db: Session, category_id: int) -> ApiResponse:
         )
 
     listings = (
-        db.query(SkillListingModel)
-        .filter(SkillListingModel.category_id == category_id, SkillListingModel.status == "published")
+        _published_listings(db)
+        .filter(SkillListingModel.category_id == category_id)
         .order_by(SkillListingModel.created_at.desc())
         .all()
     )
@@ -515,26 +540,26 @@ CURATED_POPULAR_SKILLS = [
 def get_popular_skills(db: Session, limit: int = 10) -> ApiResponse:
     """Get popular skills/tags across categories."""
     # Query database for published listings grouped by title/category
-    listings = (
-        db.query(SkillListingModel)
-        .filter(SkillListingModel.status == "published")
-        .all()
-    )
+    listings = _published_listings(db).all()
 
-    result = []
-    seen = set()
-
+    # Group by title (case-insensitive); count distinct listings per title.
+    grouped: dict[str, dict] = {}
     for item in listings:
         name = item.title.strip()
-        if name.lower() not in seen:
-            seen.add(name.lower())
+        entry = grouped.get(name.lower())
+        if entry is None:
             cat = db.query(CategoryModel).filter(CategoryModel.id == item.category_id).first()
-            result.append({
+            grouped[name.lower()] = {
                 "name": name,
                 "category": cat.name if cat else "General",
                 "category_slug": cat.slug if cat else "general",
                 "count": 1,
-            })
+            }
+        else:
+            entry["count"] += 1
+
+    result = sorted(grouped.values(), key=lambda r: -r["count"])
+    seen = set(grouped)
 
     # Supplement with curated popular skills if fewer than limit
     for cur in CURATED_POPULAR_SKILLS:
@@ -579,7 +604,7 @@ def get_skill_suggestions(db: Session, query: Optional[str] = None, limit: int =
             )
 
     # 2. Matching skill listings
-    skill_query = db.query(SkillListingModel).filter(SkillListingModel.status == "published")
+    skill_query = _published_listings(db)
     if q_str:
         skill_query = skill_query.filter(
             or_(

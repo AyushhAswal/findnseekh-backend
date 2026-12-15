@@ -16,6 +16,27 @@ from src.utils.auth import require_active_session
 from src.utils.responses import ApiResponse
 
 
+OPEN_REQUEST_STATUSES = ("pending", "accepted")
+
+
+def ensure_no_open_request(db: Session, student_id: int, skill_listing_id: int) -> None:
+    """Reject a second request while the student's earlier one for this class is still open."""
+    existing = (
+        db.query(LearningRequestModel.id)
+        .filter(
+            LearningRequestModel.student_id == student_id,
+            LearningRequestModel.skill_listing_id == skill_listing_id,
+            LearningRequestModel.status.in_(OPEN_REQUEST_STATUSES),
+        )
+        .first()
+    )
+    if existing is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="You already have an open request for this class",
+        )
+
+
 def _check_student_role(db: Session, user_id: int) -> None:
     """Verify the user has the student role."""
     student_role = db.query(RoleModel).filter(RoleModel.name == "student").first()
@@ -74,6 +95,15 @@ def create_learning_request(db: Session, token: str, body: LearningRequestCreate
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="You cannot request your own listing",
         )
+
+    teacher = db.query(UserModel).filter(UserModel.id == teacher_id).first()
+    if teacher is None or not teacher.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This teacher is not accepting requests",
+        )
+
+    ensure_no_open_request(db, student_id, body.skill_listing_id)
 
     # Create request with derived IDs
     request = LearningRequestModel(

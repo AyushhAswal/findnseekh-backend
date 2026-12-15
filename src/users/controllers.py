@@ -223,10 +223,11 @@ def become_teacher(db: Session, token: str) -> ApiResponse:
             .first()
         )
         if profile is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Teacher profile not found",
-            )
+            # Role without a profile (e.g. an interrupted onboarding): repair it.
+            profile = TeacherProfileModel(user_id=user_id, skills=[], teaching_mode="both")
+            db.add(profile)
+            db.commit()
+            db.refresh(profile)
         from src.profile.dtos import TeacherProfileReadSchema
         return ApiResponse(
             status=status.HTTP_200_OK,
