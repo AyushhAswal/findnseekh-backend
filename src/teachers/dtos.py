@@ -26,6 +26,7 @@ class TeacherCardSchema(BaseModel):
     avatar: Optional[str] = None
     is_verified: bool = False
     is_new: bool = False
+    gender: Optional[str] = None
     bio: Optional[str] = None
     distance_km: Optional[float] = None
 

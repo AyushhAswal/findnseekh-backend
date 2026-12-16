@@ -62,7 +62,7 @@ NAMES = {
     ),
     "uttarakhand": (
         ["Ayush", "Shivani", "Deepak", "Kritika", "Mohit", "Bhawna", "Pankaj", "Ekta", "Himanshu", "Garima",
-         "Ashish", "Neelam", "Tarun", "Jyoti", "Sumit", "Preeti", "Rajat", "Kiran", "Lalit", "Anjali"],
+         "Ashish", "Neelam", "Tarun", "Jyoti", "Sumit", "Preeti", "Rajat", "Kirti", "Lalit", "Anjali"],
         ["Rawat", "Negi", "Bisht", "Joshi", "Pant", "Bhandari", "Thapliyal", "Nautiyal", "Uniyal", "Rana",
          "Gusain", "Semwal", "Dobhal", "Kandari"],
     ),
@@ -126,6 +126,27 @@ NAMES = {
          "Dash"],
     ),
 }
+
+# Women's first names in the pools above; every other first name is a man's.
+# Used to give each demo teacher a matching avatar.
+FEMALE_FIRST_NAMES = {
+    "Ananya", "Priya", "Neha", "Simran", "Pooja", "Sneha", "Kavya", "Ritu", "Isha", "Divya", "Megha", "Tanvi",
+    "Nidhi", "Pallavi", "Shruti", "Shivani", "Kritika", "Bhawna", "Ekta", "Garima", "Neelam", "Jyoti", "Preeti",
+    "Kirti", "Anjali", "Shreya", "Aditi", "Mansi", "Payal", "Komal", "Rashmi", "Sonal", "Ayushi", "Khushboo",
+    "Richa", "Sakshi", "Gauri", "Rutuja", "Mrunal", "Ketaki", "Shravani", "Prajakta", "Ishani", "Aarti",
+    "Madhura", "Krupa", "Dhruvi", "Hetal", "Riddhi", "Khushi", "Foram", "Bhavna", "Janvi", "Devanshi", "Nisha",
+    "Deepa", "Lakshmi", "Shwetha", "Sahana", "Meghana", "Bhavya", "Spoorthi", "Keerthi", "Swathi", "Nithya",
+    "Janani", "Keerthana", "Aishwarya", "Revathi", "Sangeetha", "Sravani", "Harika", "Lavanya", "Bhavana",
+    "Sirisha", "Mounika", "Anusha", "Swapna", "Deepthi", "Pranathi", "Meera", "Aswathy", "Gayathri", "Reshma",
+    "Anu", "Neethu", "Ann", "Maria", "Riya", "Payel", "Moumita", "Tania", "Sreya", "Ishita", "Puja",
+    "Dipanwita", "Sohini", "Priyanka", "Swati", "Smita", "Shalini", "Sweta", "Nandini", "Kumkum", "Sonali",
+    "Lipsa", "Sasmita", "Ipsita", "Archana", "Monalisa", "Bandana",
+}
+
+
+def gender_of(first_name: str) -> str:
+    return "female" if first_name in FEMALE_FIRST_NAMES else "male"
+
 
 # ---------------------------------------------------------------------------
 # Cities, with real localities (approximate centre coordinates)
@@ -378,6 +399,7 @@ def build_city_teachers(city: tuple, per_city: int, categories: dict[str, Catego
             longitude=lng,
             google_map_link=f"https://www.google.com/maps?q={lat},{lng}",
             teaching_mode=mode,
+            gender=gender_of(first),
             is_verified=rating is not None and rng.random() < 0.7,
             rating=rating,
             reviews_count=reviews,
@@ -477,9 +499,23 @@ def main() -> None:
             e for (e,) in db.query(UserModel.email).filter(UserModel.email.like(f"%@{SEED_EMAIL_DOMAIN}"))
         }
         total_new = 0
+        backfilled = 0
         for city in CITIES:
-            users = [u for u in build_city_teachers(city, args.per_city, categories, roles)
-                     if u.email not in existing]
+            built = build_city_teachers(city, args.per_city, categories, roles)
+            users = [u for u in built if u.email not in existing]
+            # Teachers seeded before genders existed: fill theirs in.
+            for u in built:
+                if u.email in existing and not args.dry_run:
+                    backfilled += (
+                        db.query(TeacherProfileModel)
+                        .filter(
+                            TeacherProfileModel.user_id.in_(
+                                db.query(UserModel.id).filter(UserModel.email == u.email)
+                            ),
+                            TeacherProfileModel.gender.is_(None),
+                        )
+                        .update({"gender": u.teacher_profile.gender}, synchronize_session=False)
+                    )
             total_new += len(users)
             if args.dry_run:
                 print(f"[dry-run] {city[0]:<14} +{len(users)}")
@@ -491,6 +527,9 @@ def main() -> None:
             print(f"{city[0]:<14} +{len(users)}")
         if args.dry_run:
             db.rollback()
+        if backfilled:
+            db.commit()
+            print(f"Set gender on {backfilled} previously seeded teachers.")
         print(f"{'Would create' if args.dry_run else 'Created'} {total_new} teachers "
               f"across {len(CITIES)} cities.")
     finally:

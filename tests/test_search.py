@@ -259,3 +259,17 @@ def test_min_rating_filters_on_real_rating(client: TestClient, db):
 
     assert _teacher_names(client, min_rating=4.5) == ["High Rated"]
     assert _teacher_names(client, sort="rating") == ["High Rated", "Low Rated"]
+
+
+def test_teacher_gender_is_saved_and_shown_on_cards(client: TestClient):
+    token = _teacher(client, "saurav@example.com", "Saurav Rana", {"gender": "male"})
+    headers = {"Authorization": f"Bearer {token}"}
+    assert client.get("/api/v1/profile/teacher/me", headers=headers).json()["data"]["gender"] == "male"
+
+    card = client.get("/api/v1/teachers").json()["data"]["teachers"][0]
+    assert card["gender"] == "male"
+
+    # Clearing it and bad values.
+    assert client.put("/api/v1/profile/teacher/me", json={"gender": ""}, headers=headers).json()["data"]["gender"] is None
+    bad = client.put("/api/v1/profile/teacher/me", json={"gender": "robot"}, headers=headers)
+    assert bad.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY

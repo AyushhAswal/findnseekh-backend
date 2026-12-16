@@ -86,6 +86,7 @@ def create_teacher_profile(db: Session, token: str, body: TeacherProfileCreateSc
         longitude=body.longitude,
         google_map_link=body.google_map_link,
         teaching_mode=body.teaching_mode,
+        gender=body.gender,
     )
     db.add(profile)
     db.commit()
@@ -228,6 +229,7 @@ def get_teacher_public_profile(db: Session, user_id: int) -> ApiResponse:
         city=profile.city,
         state=profile.state,
         teaching_mode=profile.teaching_mode,
+        gender=profile.gender,
         is_verified=profile.is_verified,
     ).model_dump(mode="json")
 

@@ -3,6 +3,8 @@ from typing import Optional
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+TEACHER_GENDERS = {"male", "female"}
+
 
 class TeacherProfileCreateSchema(BaseModel):
     """Validation schema for creating a teacher profile."""
@@ -18,6 +20,17 @@ class TeacherProfileCreateSchema(BaseModel):
     latitude: Optional[float] = Field(default=None, ge=-90, le=90)
     longitude: Optional[float] = Field(default=None, ge=-180, le=180)
     google_map_link: Optional[str] = Field(default=None, max_length=500)
+    gender: Optional[str] = Field(default=None, description="male or female; picks the avatar")
+
+    @field_validator("gender")
+    @classmethod
+    def _validate_gender(cls, v: Optional[str]) -> Optional[str]:
+        if v is None or not v.strip():
+            return None
+        v = v.strip().lower()
+        if v not in TEACHER_GENDERS:
+            raise ValueError(f"gender must be one of {sorted(TEACHER_GENDERS)}")
+        return v
 
     @field_validator("teaching_mode")
     @classmethod
@@ -60,6 +73,17 @@ class TeacherProfileUpdateSchema(BaseModel):
     latitude: Optional[float] = Field(default=None, ge=-90, le=90)
     longitude: Optional[float] = Field(default=None, ge=-180, le=180)
     google_map_link: Optional[str] = Field(default=None, max_length=500)
+    gender: Optional[str] = Field(default=None, description="male or female; picks the avatar")
+
+    @field_validator("gender")
+    @classmethod
+    def _validate_gender(cls, v: Optional[str]) -> Optional[str]:
+        if v is None or not v.strip():
+            return None
+        v = v.strip().lower()
+        if v not in TEACHER_GENDERS:
+            raise ValueError(f"gender must be one of {sorted(TEACHER_GENDERS)}")
+        return v
 
     @field_validator("teaching_mode")
     @classmethod
@@ -106,6 +130,7 @@ class TeacherProfileReadSchema(BaseModel):
     longitude: Optional[float] = None
     google_map_link: Optional[str] = None
     teaching_mode: str
+    gender: Optional[str] = None
     is_verified: bool
     created_at: datetime
     updated_at: datetime
@@ -126,6 +151,7 @@ class TeacherPublicProfileSchema(BaseModel):
     city: Optional[str] = None
     state: Optional[str] = None
     teaching_mode: str
+    gender: Optional[str] = None
     is_verified: bool
 
     model_config = {"from_attributes": True}

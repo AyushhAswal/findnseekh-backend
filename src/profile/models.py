@@ -22,6 +22,8 @@ class TeacherProfileModel(Base):
     longitude: Mapped[float | None] = mapped_column(Numeric(10, 7), nullable=True)
     google_map_link: Mapped[str | None] = mapped_column(String(500), nullable=True)
     teaching_mode: Mapped[str] = mapped_column(String(20), nullable=False, default="both")
+    # "male" / "female", chosen by the teacher; picks the profile avatar. None = not set.
+    gender: Mapped[str | None] = mapped_column(String(10), nullable=True)
     is_verified: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     # Average student rating (1.0-5.0); None until the teacher has a review.
     rating: Mapped[float | None] = mapped_column(Numeric(2, 1), nullable=True, index=True)
