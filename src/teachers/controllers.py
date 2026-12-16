@@ -210,8 +210,8 @@ def _build_teacher_card(db: Session, profile: TeacherProfileModel) -> TeacherCar
         prices = [listing.price_amount for listing in listings if listing.price_amount > 0]
         if prices:
             hourly_rate = min(prices)
-        if not specialty or specialty == "Teacher":
-            specialty = listings[0].title
+        # What they teach reads better on a card than their degree.
+        specialty = listings[0].title
         for listing in listings:
             if listing.title not in skills_list:
                 skills_list.append(listing.title)
@@ -232,8 +232,8 @@ def _build_teacher_card(db: Session, profile: TeacherProfileModel) -> TeacherCar
         specialty=specialty,
         category=category_name,
         category_id=category_slug,
-        rating=4.9,
-        reviews_count=16,
+        rating=float(profile.rating) if profile.rating is not None else 0.0,
+        reviews_count=profile.reviews_count or 0,
         experience_years=profile.experience_years or 1,
         city=city,
         state=state,
@@ -250,14 +250,70 @@ def _build_teacher_card(db: Session, profile: TeacherProfileModel) -> TeacherCar
     )
 
 
+# "Best rated" uses a review-weighted (Bayesian) average, so a 5.0 from one review
+# doesn't outrank a 4.8 from two hundred. Unreviewed teachers sort last.
+RATING_PRIOR_MEAN = 4.3
+RATING_PRIOR_WEIGHT = 10
+# Home recommendations look this far around the student, widening until there
+# are enough teachers to fill the section.
+FEATURED_RADII_KM = (15.0, 40.0, 100.0, 300.0)
+
+
+def _weighted_rating():
+    reviews = func.coalesce(TeacherProfileModel.reviews_count, 0)
+    rating = func.coalesce(TeacherProfileModel.rating, 0)
+    return (rating * reviews + RATING_PRIOR_MEAN * RATING_PRIOR_WEIGHT) / (reviews + RATING_PRIOR_WEIGHT)
+
+
+def _top_rated_order() -> tuple:
+    return (
+        TeacherProfileModel.rating.is_(None).asc(),
+        _weighted_rating().desc(),
+        func.coalesce(TeacherProfileModel.reviews_count, 0).desc(),
+        TeacherProfileModel.is_verified.desc(),
+        TeacherProfileModel.experience_years.desc(),
+        TeacherProfileModel.id.asc(),
+    )
+
+
+def _top_rated_near(
+    query, lat: float, lng: float, limit: int
+) -> list[tuple[TeacherProfileModel, float]]:
+    """Best-rated teachers in the smallest radius around (lat, lng) that has `limit` of them."""
+    nearby: list[tuple[TeacherProfileModel, float]] = []
+    for radius in FEATURED_RADII_KM:
+        min_lat, max_lat, min_lng, max_lng = bounding_box(lat, lng, radius)
+        rows = (
+            query.filter(
+                TeacherProfileModel.latitude.isnot(None),
+                TeacherProfileModel.longitude.isnot(None),
+                TeacherProfileModel.latitude.between(min_lat, max_lat),
+                TeacherProfileModel.longitude.between(min_lng, max_lng),
+            )
+            .order_by(*_top_rated_order())
+            .all()
+        )
+        nearby = []
+        for p in rows:  # already best-rated first
+            distance = haversine_km(lat, lng, float(p.latitude), float(p.longitude))
+            if distance <= radius:
+                nearby.append((p, distance))
+        if len(nearby) >= limit:
+            break
+    return nearby[:limit]
+
+
 def get_featured_teachers(
     db: Session,
     limit: int = 6,
     category: Optional[str] = None,
+    lat: Optional[float] = None,
+    lng: Optional[float] = None,
 ) -> ApiResponse:
-    """Get featured teachers, sorted by rating/verification."""
+    """Get the best-rated teachers, nearest area first when the student's lat/lng are given."""
     cards: List[TeacherCardSchema] = []
     seen_ids = set()
+    near = lat is not None and lng is not None
 
     try:
         query = (
@@ -293,13 +349,28 @@ def get_featured_teachers(
                 )
             )
 
-        profiles = query.limit(limit).all()
+        picked: list[tuple[TeacherProfileModel, Optional[float]]] = []
+        if near:
+            picked.extend(_top_rated_near(query, lat, lng, limit))
+        if len(picked) < limit:
+            # Not enough teachers near the student (or no location): top-rated anywhere.
+            picked_ids = [p.id for p, _ in picked]
+            rest = query
+            if picked_ids:
+                rest = rest.filter(TeacherProfileModel.id.notin_(picked_ids))
+            for p in rest.order_by(*_top_rated_order()).limit(limit - len(picked)).all():
+                distance = None
+                if near and p.latitude is not None and p.longitude is not None:
+                    distance = haversine_km(lat, lng, float(p.latitude), float(p.longitude))
+                picked.append((p, distance))
 
-        for p in profiles:
+        for p, distance in picked:
             try:
                 card = _build_teacher_card(db, p)
             except Exception:
                 continue
+            if distance is not None:
+                card.distance_km = round(distance, 2)
             seen_ids.add(card.user_id)
             cards.append(card)
     except Exception:
@@ -445,8 +516,8 @@ def list_teachers(
         if max_price is not None:
             query = query.filter(effective_price <= max_price)
 
-        if min_rating is not None and min_rating > 4.9:
-            query = query.filter(False)
+        if min_rating is not None:
+            query = query.filter(TeacherProfileModel.rating >= min_rating)
 
         target_category_id = category_id
         if target_category_id is None and category:
@@ -493,10 +564,11 @@ def list_teachers(
         elif norm_sort == "experience":
             query = query.order_by(TeacherProfileModel.experience_years.desc(), effective_price.asc())
         elif norm_sort == "rating":
-            query = query.order_by(TeacherProfileModel.is_verified.desc(), TeacherProfileModel.experience_years.desc())
+            query = query.order_by(*_top_rated_order())
         else:
             query = query.order_by(
                 TeacherProfileModel.is_verified.desc(),
+                func.coalesce(TeacherProfileModel.rating, 0).desc(),
                 TeacherProfileModel.experience_years.desc(),
             )
 

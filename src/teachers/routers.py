@@ -19,11 +19,18 @@ logger = logging.getLogger(__name__)
 def get_featured_teachers(
     limit: int = Query(6, ge=1, le=20),
     category: Optional[str] = Query(None),
+    lat: Optional[float] = Query(None, ge=-90, le=90, description="Student latitude: rank teachers nearby first"),
+    lng: Optional[float] = Query(None, ge=-180, le=180, description="Student longitude"),
     db: Session = Depends(get_db),
 ):
-    """Get featured teachers for home page and category highlights."""
+    """Get the best-rated teachers for the home page, nearby first when lat/lng are given."""
+    if (lat is None) != (lng is None):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="lat and lng must be provided together",
+        )
     try:
-        return controllers.get_featured_teachers(db, limit, category)
+        return controllers.get_featured_teachers(db, limit, category, lat=lat, lng=lng)
     except Exception:
         logger.exception("Featured teachers failed; serving curated samples")
         return controllers.get_featured_teachers(

@@ -192,3 +192,70 @@ def test_plain_search_has_no_distance(client: TestClient, db):
     _teacher(client, "plain@example.com", "Plain Teacher", {"latitude": HOME_LAT, "longitude": HOME_LNG})
     teachers = client.get("/api/v1/teachers").json()["data"]["teachers"]
     assert teachers[0]["distance_km"] is None
+
+
+def _rate(db, email: str, rating: float | None, reviews: int) -> None:
+    """Ratings come from reviews, not the teacher's own profile form: set them directly."""
+    from src.profile.models import TeacherProfileModel
+    from src.users.models import UserModel
+
+    user = db.query(UserModel).filter(UserModel.email == email).one()
+    profile = db.query(TeacherProfileModel).filter(TeacherProfileModel.user_id == user.id).one()
+    profile.rating = rating
+    profile.reviews_count = reviews
+    db.commit()
+
+
+def _home_teacher_names(client: TestClient, **params) -> list[str]:
+    resp = client.get("/api/v1/home/overview", params=params)
+    assert resp.status_code == status.HTTP_200_OK
+    return [t["name"] for t in resp.json()["data"]["featured_teachers"]]
+
+
+DEHRADUN = {"lat": 30.3165, "lng": 78.0322}
+
+
+def test_home_recommends_best_rated_teachers_near_student(client: TestClient, db):
+    """Nearby teachers come first, best rated first; far teachers only fill the gap."""
+    near = {"city": "Dehradun", "latitude": 30.32, "longitude": 78.03}
+    _teacher(client, "good@example.com", "Good Nearby", near)
+    _teacher(client, "great@example.com", "Great Nearby", near)
+    _teacher(client, "new@example.com", "New Nearby", near)
+    _teacher(client, "far@example.com", "Top Far Away", {"city": "Chennai", "latitude": 13.04, "longitude": 80.23})
+    _rate(db, "good@example.com", 4.5, 40)
+    _rate(db, "great@example.com", 4.9, 120)
+    _rate(db, "new@example.com", None, 0)
+    _rate(db, "far@example.com", 5.0, 300)
+
+    names = _home_teacher_names(client, **DEHRADUN)
+    assert names[:3] == ["Great Nearby", "Good Nearby", "New Nearby"]
+    assert "Top Far Away" in names[3:]
+
+    # Without a location, the best rated anywhere leads.
+    assert _home_teacher_names(client)[0] == "Top Far Away"
+
+
+def test_home_weights_rating_by_review_count(client: TestClient, db):
+    """A 5.0 from one review does not outrank a 4.8 from two hundred."""
+    near = {"city": "Dehradun", "latitude": 30.32, "longitude": 78.03}
+    _teacher(client, "one@example.com", "One Review", near)
+    _teacher(client, "many@example.com", "Many Reviews", near)
+    _rate(db, "one@example.com", 5.0, 1)
+    _rate(db, "many@example.com", 4.8, 200)
+
+    assert _home_teacher_names(client, **DEHRADUN)[:2] == ["Many Reviews", "One Review"]
+
+
+def test_home_requires_both_coordinates(client: TestClient):
+    resp = client.get("/api/v1/home/overview", params={"lat": 30.3})
+    assert resp.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+
+
+def test_min_rating_filters_on_real_rating(client: TestClient, db):
+    _teacher(client, "high@example.com", "High Rated")
+    _teacher(client, "low@example.com", "Low Rated")
+    _rate(db, "high@example.com", 4.8, 50)
+    _rate(db, "low@example.com", 4.1, 50)
+
+    assert _teacher_names(client, min_rating=4.5) == ["High Rated"]
+    assert _teacher_names(client, sort="rating") == ["High Rated", "Low Rated"]
